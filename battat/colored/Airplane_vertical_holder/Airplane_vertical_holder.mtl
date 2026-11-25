@@ -1,0 +1,7 @@
+newmtl Airplane_vertical_holder
+Ka 1.000000 1.000000 1.000000
+Kd 0.960784 0.803922 0.235294
+Ks 0.000000 0.000000 0.000000
+d 1.0
+illum 1
+map_Kd Airplane_vertical_holder.png

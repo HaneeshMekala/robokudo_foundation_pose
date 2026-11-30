@@ -6,7 +6,6 @@ __pycache__/
 # large data / recording artifacts - not source code
 *.mcap
 *.bag
-*.ply
 *.pth
 extracted/
 meshes_m/

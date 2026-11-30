@@ -33,6 +33,10 @@ from robokudo.types.scene import ObjectHypothesis
 
 from typing_extensions import Dict, List, Optional, Sequence, Tuple
 
+# RoboKudo renamed this view ('CAM_INTRINSIC' -> 'CAMERA_INTRINSIC', same key and
+# value); look it up so the code runs on both the older and the newer version.
+CAM_INTRINSIC_VIEW = getattr(CASViews, "CAMERA_INTRINSIC", None) or getattr(CASViews, "CAM_INTRINSIC")
+
 
 class ColorBlobDetector(core.BaseAnnotator):
     class Descriptor(core.BaseAnnotator.Descriptor):
@@ -50,6 +54,9 @@ class ColorBlobDetector(core.BaseAnnotator):
                 min_pixel_area:          Connected components smaller than this (in colour pixels) are ignored.
                 morph_kernel_size:       Side length of the close/open kernel used to clean up the threshold.
                 min_depth_pixels:        A blob needs at least this many valid depth pixels to be measurable.
+                ignore_regions:          Rectangles (x0, y0, x1, y1) in colour pixels. A blob whose centre lies
+                                         inside one is skipped - for fixed clutter in a fixed camera view that
+                                         happens to have a part's colour and size.
 
                 max_distance:            Blobs whose median depth exceeds this (metres) are dropped. Use it to
                                          cut away the background behind the working surface.
@@ -61,6 +68,20 @@ class ColorBlobDetector(core.BaseAnnotator):
                 one_instance_per_class:  If 'True', keep only the best matching blob per object id. Use it when
                                          the scene contains at most one instance of each model; it removes the
                                          duplicate detections that occlusions tend to produce.
+                object_max_instances:    Maps an object id to the number of blobs it may claim, overriding
+                                         'one_instance_per_class' for that id (e.g. 2 for a pair of identical
+                                         wheels).
+
+                object_colors:           Maps an object id to a key of 'hsv_ranges'. If empty, all bands are
+                                         merged into one mask and every blob is compared with every object. If
+                                         set, every object needs an entry: each colour is segmented on its own,
+                                         so touching parts of different colours stay apart, and a blob is only
+                                         compared with the objects of its colour.
+                assign_one_to_one:       If 'False', a blob is only ever labelled with its best matching object.
+                                         If 'True', it may fall back to its next best object (still within
+                                         'extent_match_tolerance') when the best one is already taken by a
+                                         closer match. Use it for parts that look alike, e.g. two wings of the
+                                         same colour and size, so both get a label instead of one being dropped.
 
                 clear_own_hypotheses:    If 'True', drop the 'ObjectHypothesis' this annotator wrote in earlier
                                          iterations before writing new ones. The CAS is not emptied between
@@ -84,12 +105,18 @@ class ColorBlobDetector(core.BaseAnnotator):
                 self.min_pixel_area: int = 1500
                 self.morph_kernel_size: int = 7
                 self.min_depth_pixels: int = 200
+                self.ignore_regions: List[Tuple[int, int, int, int]] = []
 
                 self.max_distance: float = 1.2
                 self.depth_outlier_band: float = 0.15
 
                 self.extent_match_tolerance: float = 0.05
                 self.one_instance_per_class: bool = True
+                self.object_max_instances: Dict[int, int] = {}
+
+                self.object_colors: Dict[int, str] = {}
+                self.assign_one_to_one: bool = False
+
                 self.clear_own_hypotheses: bool = True
 
                 self.draw_visualization: bool = True
@@ -116,22 +143,47 @@ class ColorBlobDetector(core.BaseAnnotator):
             # sorting makes the comparison independent of how the mesh happens to be axis-aligned
             self.sorted_extents[obj_id] = np.sort(extents)[::-1]
 
+        if params.object_colors:
+            missing = set(params.object_extents) - set(params.object_colors)
+            assert not missing, f"'object_colors' has no colour for object(s) {sorted(missing)}."
+            unknown = set(params.object_colors.values()) - set(params.hsv_ranges)
+            assert not unknown, f"'object_colors' uses colour(s) {sorted(unknown)} that 'hsv_ranges' does not define."
+
         return True
 
-    def segment(self, color_image: np.ndarray) -> np.ndarray:
+    def colour_groups(self) -> Dict[Optional[str], Tuple[List[str], List[int]]]:
+        """Split the objects into the groups that are segmented together.
+
+        :return: Group name -> (the 'hsv_ranges' keys to threshold, the object ids to match against)
+        """
+        params = self.descriptor.parameters
+
+        if not params.object_colors:
+            return {None: (list(params.hsv_ranges), list(self.sorted_extents))}
+
+        groups: Dict[Optional[str], Tuple[List[str], List[int]]] = {}
+        for obj_id in self.sorted_extents:
+            colour = params.object_colors[obj_id]
+            groups.setdefault(colour, ([colour], []))[1].append(obj_id)
+        return groups
+
+    def segment(self, color_image: np.ndarray, colours: Optional[Sequence[str]] = None) -> np.ndarray:
         """Label the object pixels of a BGR image.
 
         :param np.ndarray color_image: H x W x 3 (BGR)
+        :param colours: Keys of 'hsv_ranges' to threshold; all of them if 'None'
         :return: H x W int32 label image, 0 is background
         :rtype: np.ndarray
         """
         params = self.descriptor.parameters
+        if colours is None:
+            colours = list(params.hsv_ranges)
 
         hsv = cv2.cvtColor(color_image, cv2.COLOR_BGR2HSV)   # H x W x 3
 
         selected = np.zeros(hsv.shape[:2], dtype=np.uint8)   # H x W
-        for bands in params.hsv_ranges.values():
-            for lower, upper in bands:
+        for colour in colours:
+            for lower, upper in params.hsv_ranges[colour]:
                 selected |= cv2.inRange(hsv, np.array(lower, np.uint8), np.array(upper, np.uint8))
 
         # close first to bridge the specular highlights that split a face in two,
@@ -189,34 +241,52 @@ class ColorBlobDetector(core.BaseAnnotator):
 
         return np.sort(extents)[::-1], distance
 
-    def identify(self, extents: np.ndarray) -> Optional[Tuple[int, float]]:
+    def identify(self, extents: np.ndarray, obj_ids: Optional[Sequence[int]] = None) -> List[Tuple[int, float]]:
         """Match measured extents against the CAD models.
 
         :param np.ndarray extents: 3 measured extents, sorted large to small
-        :return: The best object id and its match error in metres, or 'None' if nothing fits
-        :rtype: Optional[Tuple[int, float]]
+        :param obj_ids: Objects to compare with; all of them if 'None'
+        :return: (object id, match error in metres) for every object within the tolerance, best first.
+                 Only the best one unless 'assign_one_to_one' is set; empty if nothing fits.
+        :rtype: List[Tuple[int, float]]
         """
-        tolerance = self.descriptor.parameters.extent_match_tolerance
+        params = self.descriptor.parameters
+        if obj_ids is None:
+            obj_ids = list(self.sorted_extents)
 
-        best_id, best_error = None, np.inf
-        for obj_id, cad_extents in self.sorted_extents.items():
+        matches = []
+        for obj_id in obj_ids:
             # only the two largest are compared: the third axis points away from the
             # camera and is truncated by self-occlusion
-            error = float(np.abs(extents[:2] - cad_extents[:2]).mean())
-            if error < best_error:
-                best_id, best_error = obj_id, error
+            error = float(np.abs(extents[:2] - self.sorted_extents[obj_id][:2]).mean())
+            if error <= params.extent_match_tolerance:
+                matches.append((obj_id, error))
 
-        if best_id is None or best_error > tolerance:
-            return None
+        matches.sort(key=lambda match: match[1])
 
-        return best_id, best_error
+        return matches if params.assign_one_to_one else matches[:1]
 
-    def make_hypothesis(self, mask_color: np.ndarray, obj_id: int, confidence: float) -> ObjectHypothesis:
+    def in_ignored_region(self, mask_color: np.ndarray) -> bool:
+        """Whether the centre of a blob lies inside one of 'ignore_regions'."""
+        rows, cols = np.nonzero(mask_color)
+        cx, cy = float(cols.mean()), float(rows.mean())
+        return any(x0 <= cx <= x1 and y0 <= cy <= y1 for x0, y0, x1, y1 in self.descriptor.parameters.ignore_regions)
+
+    def max_instances(self, obj_id: int) -> float:
+        """How many blobs an object may claim."""
+        params = self.descriptor.parameters
+        if obj_id in params.object_max_instances:
+            return params.object_max_instances[obj_id]
+        return 1 if params.one_instance_per_class else np.inf
+
+    def make_hypothesis(self, mask_color: np.ndarray, obj_id: int, confidence: float,
+                        instance: int = 0) -> ObjectHypothesis:
         """Wrap a colour-resolution mask into an 'ObjectHypothesis'.
 
         :param np.ndarray mask_color: H x W bool mask in colour resolution
         :param int obj_id: Identified object id
         :param float confidence: Match confidence in (0, 1]
+        :param int instance: Index among the blobs labelled with this object, to keep the ids unique
         :rtype: ObjectHypothesis
         """
         rows, cols = np.nonzero(mask_color)
@@ -239,7 +309,7 @@ class ColorBlobDetector(core.BaseAnnotator):
 
         hypothesis = ObjectHypothesis()
         hypothesis.source = self.name
-        hypothesis.id = str(obj_id)
+        hypothesis.id = str(obj_id) if instance == 0 else f"{obj_id}_{instance}"
         hypothesis.roi = roi
         hypothesis.annotations = [classification]
 
@@ -255,47 +325,58 @@ class ColorBlobDetector(core.BaseAnnotator):
 
         # the intrinsics describe the colour camera, so scale them to the depth
         # resolution before back-projecting depth pixels - same as FoundationPoseAnnotator
-        cam_intrinsics = np.array(cas.get(CASViews.CAM_INTRINSIC).intrinsic_matrix)  # 3 x 3
+        cam_intrinsics = np.array(cas.get(CAM_INTRINSIC_VIEW).intrinsic_matrix)  # 3 x 3
         cam_intrinsics_scaled = cam_intrinsics.copy()
         cam_intrinsics_scaled[0, :3] *= color2depth_ratio[0]
         cam_intrinsics_scaled[1, :3] *= color2depth_ratio[1]
 
         depth_height, depth_width = depth.shape[:2]
 
-        labels = self.segment(color_image)                                      # H x W
+        # every (match error, blob, object) pair that survives the size check
+        candidates: List[Tuple[float, int, int]] = []
+        blob_masks: List[np.ndarray] = []
 
-        # collect every blob that survives the size check, keyed by object id
-        candidates: Dict[int, List[Tuple[float, np.ndarray]]] = {}
+        for colours, obj_ids in self.colour_groups().values():
+            labels = self.segment(color_image, colours)                         # H x W
 
-        for label in range(1, int(labels.max()) + 1):
-            mask_color = labels == label                                        # H x W
-            if int(mask_color.sum()) < params.min_pixel_area:
-                continue
+            for label in range(1, int(labels.max()) + 1):
+                mask_color = labels == label                                    # H x W
+                if int(mask_color.sum()) < params.min_pixel_area:
+                    continue
+                if params.ignore_regions and self.in_ignored_region(mask_color):
+                    continue
 
-            # bring the mask into depth resolution to sample the depth image
-            mask_depth = cv2.resize(mask_color.astype(np.uint8), (depth_width, depth_height),
-                                    interpolation=cv2.INTER_NEAREST).astype(bool)   # H' x W'
+                # bring the mask into depth resolution to sample the depth image
+                mask_depth = cv2.resize(mask_color.astype(np.uint8), (depth_width, depth_height),
+                                        interpolation=cv2.INTER_NEAREST).astype(bool)   # H' x W'
 
-            measured = self.measure(mask_depth, depth, cam_intrinsics_scaled)
-            if measured is None:
-                continue
+                measured = self.measure(mask_depth, depth, cam_intrinsics_scaled)
+                if measured is None:
+                    continue
 
-            identified = self.identify(measured[0])
-            if identified is None:
-                continue
+                matches = self.identify(measured[0], obj_ids)
+                if not matches:
+                    continue
 
-            obj_id, error = identified
-            candidates.setdefault(obj_id, []).append((error, mask_color))
+                blob_index = len(blob_masks)
+                blob_masks.append(mask_color)
+                candidates.extend((error, blob_index, obj_id) for obj_id, error in matches)
 
+        # hand out the labels greedily, closest match first: each blob gets at most one
+        # label and each object at most 'max_instances' blobs
+        claimed: Dict[int, int] = {}
+        used_blobs = set()
         object_hypotheses = []
-        for obj_id, blobs in candidates.items():
-            if params.one_instance_per_class:
-                blobs = [min(blobs, key=lambda blob: blob[0])]
+        for error, blob_index, obj_id in sorted(candidates, key=lambda candidate: candidate[0]):
+            if blob_index in used_blobs or claimed.get(obj_id, 0) >= self.max_instances(obj_id):
+                continue
+            used_blobs.add(blob_index)
+            instance = claimed.get(obj_id, 0)
+            claimed[obj_id] = instance + 1
 
-            for error, mask_color in blobs:
-                # a perfect match scores 1.0, a match at the tolerance scores ~0.0
-                confidence = float(np.clip(1.0 - error / params.extent_match_tolerance, 1e-3, 1.0))
-                object_hypotheses.append(self.make_hypothesis(mask_color, obj_id, confidence))
+            # a perfect match scores 1.0, a match at the tolerance scores ~0.0
+            confidence = float(np.clip(1.0 - error / params.extent_match_tolerance, 1e-3, 1.0))
+            object_hypotheses.append(self.make_hypothesis(blob_masks[blob_index], obj_id, confidence, instance))
 
         if params.clear_own_hypotheses:
             # the CAS keeps its annotations across pipeline iterations, so remove the

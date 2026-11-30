@@ -38,8 +38,12 @@ import robokudo.analysis_engine
 import robokudo.idioms
 import robokudo.pipeline
 # 'robokudo.descriptors' must be imported before 'robokudo.annotators.collection_reader',
-# see 'demo_tracy_cubes_live.py'
-from robokudo.descriptors import CrDescriptorFactory
+# see 'demo_tracy_cubes_live.py'.  Newer RoboKudo moved the factory (same API).
+try:
+    from robokudo.descriptors import CrDescriptorFactory
+except ImportError:
+    from robokudo.descriptors.factories.cr_descriptor_factory import (
+        CollectionReaderDescriptorFactory as CrDescriptorFactory)
 from robokudo.annotators.collection_reader import CollectionReaderAnnotator
 from robokudo.annotators.query import GenerateQueryResult, QueryAnnotator
 
@@ -48,8 +52,14 @@ from robokudo_foundation_pose.annotator.foundation_pose_annotator import Foundat
 
 
 # Folder holding '<Part>/<Part>.obj' for every part.  The meshes are already in
-# metres, so no scaling is applied.  Override with the PLANE_MESH_DIR variable.
-MESH_DIR = os.environ.get("PLANE_MESH_DIR", "/home/tracy/robokudo_foundation_pose/plane/colored")
+# metres, so no scaling is applied.  Defaults to 'plane/colored' in the repository
+# this file lives in (realpath follows colcon's symlink-install links back to it);
+# override with the PLANE_MESH_DIR variable.
+REPO_ROOT = osp.dirname(osp.dirname(osp.dirname(osp.dirname(osp.dirname(osp.realpath(__file__))))))
+MESH_DIR = os.environ.get("PLANE_MESH_DIR", osp.join(REPO_ROOT, "plane", "colored"))
+if not osp.isdir(MESH_DIR):
+    raise FileNotFoundError(f"Plane meshes not found at '{MESH_DIR}'. Set PLANE_MESH_DIR to the "
+                            "folder holding '<Part>/<Part>.obj' (made by colorize_stl.py).")
 
 # object id -> (classname, mesh folder, CAD extents in metres, colour group or None)
 # The extents are the axis-aligned bounding box of each STL.
@@ -71,19 +81,31 @@ PARTS = {
 # the plane has two front wheels, both using the same mesh
 MAX_INSTANCES = {0: 2}
           
-# OpenCV HSV (H 0-180, S and V 0-255), sampled from 'Plane.jpeg'.  Retune them
+# OpenCV HSV (H 0-180, S and V 0-255), tuned on the 'data/' recordings (Tracy's
+# camera over the cork board).  Retune them
+
 # on the real camera: the overlay of the detector shows what each band picks up.
 HSV_RANGES = {
-    # teal wings; specular glare drops the saturation to ~60
-    "green": [((60, 50, 70), (95, 255, 255))],
+    # teal wings, plus the near-white glare strip that would otherwise cut a wing in two
+    "green": [((60, 50, 70), (95, 255, 255)),
+              ((78, 20, 190), (100, 60, 255))],
     # orange-red body, wraps around hue 0
     "red": [((0, 110, 70), (10, 255, 255)),
             ((170, 110, 70), (180, 255, 255))],
-    # saturated rear wing and pale propeller/chassis together, see the docstring
-    "yellow": [((14, 80, 90), (32, 255, 255))],
+    # pale yellow propeller, chassis and rear wing.  The cork board sits at H 18-19,
+    # S 100-125, V 165-185, so the lit faces are taken by brightness (V >= 195) and
+    # the shaded faces by saturation (S >= 145); either alone would take the board.
+    "yellow": [((20, 80, 195), (32, 200, 255)),
+               ((19, 145, 120), (32, 255, 255))],
     # tyres and grill; anything this dark, whatever the hue
     "black": [((0, 0, 0), (180, 255, 65))],
 }
+
+# Image rectangles (x0, y0, x1, y1) in colour pixels whose blobs are ignored: the
+# row of fixed 3D-printed fixtures along the far edge of the board.  Their black
+# bolts measure exactly like a rear wheel and the yellow parts like the yellow
+# plane parts.  Only valid for this fixed camera view - clear it for another setup.
+IGNORE_REGIONS = [(240, 150, 1400, 420)]
 
 # black parts are only a few mm apart in size, so keep this tight
 EXTENT_MATCH_TOLERANCE = 0.02
@@ -98,8 +120,10 @@ COLOR2DEPTH_RATIO = (1.0, 1.0)
 POSES_IN_MAP_FRAME = False
 
 # False while tuning: run continuously and watch the detector overlay.
-# True: answer 'robokudo_msgs/action/Query' goals on '/robokudo/query'.
-QUERY_DRIVEN = False
+# True: answer 'robokudo_msgs/action/Query' goals on '/robokudo/query', which is
+# what 'query_plane_poses.py' talks to.  Set PLANE_QUERY_DRIVEN=1 to switch it on
+# without editing this file.
+QUERY_DRIVEN = os.environ.get("PLANE_QUERY_DRIVEN", "0") == "1"
 
 
 class AnalysisEngine(robokudo.analysis_engine.AnalysisEngineInterface):
@@ -129,6 +153,7 @@ class AnalysisEngine(robokudo.analysis_engine.AnalysisEngineInterface):
         params.extent_match_tolerance = EXTENT_MATCH_TOLERANCE
         params.min_pixel_area = MIN_PIXEL_AREA
         params.max_distance = MAX_OBJECT_DISTANCE
+        params.ignore_regions = IGNORE_REGIONS
 
         # ---- pose estimation ------------------------------------------------
         # Only the meshes the detector can label are loaded; the window would
@@ -142,9 +167,9 @@ class AnalysisEngine(robokudo.analysis_engine.AnalysisEngineInterface):
 
         # mode 1 behaves like mode 3 here, see 'demo_tracy_cubes_live.py'
         fp_desc.parameters.operation_mode = 1
-        fp_desc.parameters.est_refine_iter = 5
+        fp_desc.parameters.est_refine_iter = 2
         fp_desc.parameters.track_refine_iter = 2
-        fp_desc.parameters.est_batch_size = 64
+        fp_desc.parameters.est_batch_size = 32
         fp_desc.parameters.update_old_pose_annotations = True
 
         perception = [

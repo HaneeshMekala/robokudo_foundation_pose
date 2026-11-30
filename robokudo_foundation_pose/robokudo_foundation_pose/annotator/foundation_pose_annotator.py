@@ -30,6 +30,15 @@ from robokudo_foundation_pose.estimater import FoundationPose, ScorePredictor, P
 
 from typing_extensions import Optional, List, Union, Dict, Any, Tuple
 
+# RoboKudo renamed this view ('CAM_INTRINSIC' -> 'CAMERA_INTRINSIC', same key and
+# value); look it up so the code runs on both the older and the newer version.
+CAM_INTRINSIC_VIEW = getattr(CASViews, "CAMERA_INTRINSIC", None) or getattr(CASViews, "CAM_INTRINSIC")
+
+# Orbbec camera
+#   └─ CollectionReaderAnnotator     colour + registered depth + camera_info → CAS
+#       └─ ColorBlobDetector         HSV threshold + metric size check → masks
+#           └─ FoundationPoseAnnotator   mask → 6D pose, then tracks it
+
 
 class FoundationPoseAnnotator(core.ThreadedAnnotator):
     class Descriptor(core.ThreadedAnnotator.Descriptor):
@@ -382,7 +391,7 @@ class FoundationPoseAnnotator(core.ThreadedAnnotator):
             geoms = []
 
         # scaled camera intrinsic
-        cam_intrinsics = np.array(cas.get(CASViews.CAM_INTRINSIC).intrinsic_matrix)  # 3 x 3
+        cam_intrinsics = np.array(cas.get(CAM_INTRINSIC_VIEW).intrinsic_matrix)  # 3 x 3
         cam_intrinsics_scaled = cam_intrinsics.copy()
         cam_intrinsics_scaled[0, :3] *= color2depth_ratio[0]
         cam_intrinsics_scaled[1, :3] *= color2depth_ratio[1]

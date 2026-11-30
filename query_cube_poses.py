@@ -63,8 +63,8 @@ def resting_height(rotation: np.ndarray, extents: np.ndarray) -> float:
 
 
 class CubePoseQuery(Node):
-    def __init__(self, action: str, table_frame: str, mesh_dir: str):
-        super().__init__("query_cube_poses")
+    def __init__(self, action: str, table_frame: str, mesh_dir: str, node_name: str = "query_cube_poses"):
+        super().__init__(node_name)
         self.table_frame = table_frame
         self.mesh_dir = mesh_dir
         self.client = ActionClient(self, Query, action)

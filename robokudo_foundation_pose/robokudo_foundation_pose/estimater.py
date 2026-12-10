@@ -7,7 +7,6 @@
 # license agreement from NVIDIA CORPORATION is strictly prohibited.
 
 import os
-import gc
 
 import numpy as np
 import cv2
@@ -38,8 +37,7 @@ from typing_extensions import Optional, Dict, Any
 
 # get robokudo logger
 import logging
-import robokudo.defs
-rk_logger = logging.getLogger(robokudo.defs.PACKAGE_NAME) if False else logging.getLogger("dummy")
+logger = logging.getLogger(__name__)
 
 
 def cluster_poses_numpy(angle_diff: float, dist_diff: float, poses_in: np.ndarray, symmetry_tfs: Optional[np.ndarray],
@@ -132,7 +130,7 @@ class FoundationPose:
         mesh.vertices = mesh.vertices - self.model_center.reshape(1, 3)
 
         self.diameter = compute_mesh_diameter(model_pts=mesh.vertices, n_sample=10000)
-        rk_logger.info(f"self.diameter: {self.diameter}, vox_size: {max(self.diameter / 20.0, 0.003)}")
+        logger.info(f"self.diameter: {self.diameter}, voxel size: {max(self.diameter / 20.0, 0.003)}")
 
         self.mesh = mesh
         self.mesh_tensors = make_mesh_tensors(self.mesh)
@@ -142,7 +140,7 @@ class FoundationPose:
         else:
             self.symmetry_tfs = torch.as_tensor(symmetry_tfs, device="cuda", dtype=torch.float)
 
-        rk_logger.info("reset done")
+        logger.info("reset done")
 
     @torch.no_grad()
     def get_object_settings(self, mesh, symmetry_tfs=None) -> Dict[str, Any]:
@@ -172,14 +170,14 @@ class FoundationPose:
 
         self.diameter = settings["diameter"]
 
-        rk_logger.info(f"self.diameter: {self.diameter}, vox_size: {max(self.diameter / 20.0, 0.003)}")
+        logger.info(f"self.diameter: {self.diameter}, voxel size: {max(self.diameter / 20.0, 0.003)}")
 
         self.mesh = settings["mesh"]
         self.mesh_tensors = settings["mesh_tensors"]
 
         self.symmetry_tfs = settings["symmetry_tfs"]
 
-        rk_logger.info("reset done")
+        logger.info("reset done")
 
     @torch.no_grad()
     def get_tf_to_centered_mesh(self):
@@ -190,10 +188,10 @@ class FoundationPose:
     def to_device(self, s="cuda:0"):
         for k, v in self.__dict__.items():
             if torch.is_tensor(v) or isinstance(v, nn.Module):
-                rk_logger.info(f"Moving {k} to device {s}")
+                logger.info(f"Moving {k} to device {s}")
                 self.__dict__[k] = v.to(s)
         for k, t in self.mesh_tensors.items():
-            rk_logger.info(f"Moving mesh tensor {k} to device {s}")
+            logger.info(f"Moving mesh tensor {k} to device {s}")
             self.mesh_tensors[k] = t.to(s)
         if self.refiner:
             self.refiner.model.to(s)
@@ -214,7 +212,7 @@ class FoundationPose:
         rot_grid = np.asarray(rot_grid)
         rot_grid = cluster_poses_numpy(30, 99999, rot_grid, self.symmetry_tfs.cpu().numpy())
         self.rot_grid = torch.as_tensor(rot_grid, device="cuda", dtype=torch.float)
-        rk_logger.info(f"self.rot_grid: {self.rot_grid.shape}")
+        logger.info(f"self.rot_grid: {self.rot_grid.shape}")
 
     @torch.no_grad()
     def generate_random_pose_hypo(self, K, depth, mask):
@@ -247,7 +245,7 @@ class FoundationPose:
         # set seeds for determinism
         set_seed(0)
 
-        rk_logger.info("register() start")
+        logger.info("register() start")
 
         # preprocess depth
         depth = erode_depth(depth, radius=2, device="cuda")
@@ -257,7 +255,7 @@ class FoundationPose:
         # early exit if too few valid pixels
         valid = (depth_np >= 0.001) & obj_mask
         if valid.sum() < 500:
-            rk_logger.info("valid too small, returning initial guess")
+            logger.info("valid too small, returning initial guess")
             pose = np.eye(4)
             pose[:3, 3] = self.guess_translation(depth_np, obj_mask, cam_intrinsics)
             return torch.from_numpy(pose)[None].to("cuda")  # 1 x 4 x 4
@@ -292,10 +290,10 @@ class FoundationPose:
             )
             refined_poses[i] = batched_refined_poses
 
-            # clean up cache
+            # clean up cache.  No gc.collect() here: it scans every Python object and took
+            # ~150 ms per call, i.e. ~25 s per frame; FoundationPoseAnnotator runs it once per frame.
             del pose_batch
             torch.cuda.empty_cache()
-            gc.collect()
 
             if vis_ref is not None:
                 imageio.imwrite(f"{self.debug_dir}/vis_refiner.png", vis_ref)
@@ -319,10 +317,29 @@ class FoundationPose:
 
             # clean up cache
             torch.cuda.empty_cache()
-            gc.collect()
 
-        refined_poses = torch.cat(refined_poses, dim=0)     # B x 4 x 4
-        scores = torch.cat(scores, dim=0)                   # B
+        if num_batches > 1:
+            # The scorer compares the poses of one call with each other, so scores of different
+            # batches are not on the same scale.  Score the best poses of every batch again, together.
+            per_batch = max(1, batch_size // num_batches, -(-num_pose_hypothesis // num_batches))
+            refined_poses = torch.cat([poses_b[torch.topk(scores_b, k=min(per_batch, len(scores_b))).indices]
+                                       for poses_b, scores_b in zip(refined_poses, scores)], dim=0)
+            scores, _ = self.scorer.predict(
+                rgb=rgb,
+                depth=depth,
+                K=cam_intrinsics,
+                ob_in_cams=refined_poses,
+                normal_map=None,
+                get_vis=False,
+                mesh=self.mesh,
+                mesh_tensors=self.mesh_tensors,
+                glctx=self.glctx,
+                mesh_diameter=self.diameter
+            )
+            torch.cuda.empty_cache()
+        else:
+            refined_poses = refined_poses[0]                # B x 4 x 4
+            scores = scores[0]                              # B
 
         # select top-k poses based on score
         _, best_indices = torch.topk(scores, k=num_pose_hypothesis, dim=0, largest=True, sorted=False)  # B'
@@ -377,7 +394,6 @@ class FoundationPose:
 
         # clean up cache
         torch.cuda.empty_cache()
-        gc.collect()
 
         if poses.shape[0] > 1 and sort_by_score:
             # sort refined poses by score
@@ -399,7 +415,6 @@ class FoundationPose:
 
             # clean up cache
             torch.cuda.empty_cache()
-            gc.collect()
 
             sort_indices = torch.argsort(scores, stable=False, dim=0, descending=True)
             refined_poses = refined_poses[sort_indices]

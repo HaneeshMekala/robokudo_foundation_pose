@@ -21,6 +21,8 @@ Emits one ``ObjectHypothesis`` per accepted blob, carrying the ``ImageROI``
 
 from __future__ import annotations
 
+import logging
+
 import cv2
 import numpy as np
 import py_trees
@@ -32,6 +34,8 @@ from robokudo.types.cv import ImageROI
 from robokudo.types.scene import ObjectHypothesis
 
 from typing_extensions import Dict, List, Optional, Sequence, Tuple
+
+logger = logging.getLogger(__name__)
 
 # RoboKudo renamed this view ('CAM_INTRINSIC' -> 'CAMERA_INTRINSIC', same key and
 # value); look it up so the code runs on both the older and the newer version.
@@ -82,6 +86,15 @@ class ColorBlobDetector(core.BaseAnnotator):
                                          'extent_match_tolerance') when the best one is already taken by a
                                          closer match. Use it for parts that look alike, e.g. two wings of the
                                          same colour and size, so both get a label instead of one being dropped.
+                object_heights:          Maps an object id to how far its visible surface rises (metres) when it
+                                         lies on the table: the smallest of the three measured extents. That
+                                         value is normally ignored, because for most parts it is not their true
+                                         thickness (a wheel lying flat shows almost none). For the objects listed
+                                         here, the difference to it is added to the match error, so it only
+                                         decides between look-alikes: it changes which object a blob gets, never
+                                         whether it matches at all ('extent_match_tolerance' still looks at the
+                                         two largest extents only). E.g. propeller (flat, ~0.016) and chassis
+                                         (fork standing up, ~0.030) have the same footprint.
 
                 clear_own_hypotheses:    If 'True', drop the 'ObjectHypothesis' this annotator wrote in earlier
                                          iterations before writing new ones. The CAS is not emptied between
@@ -116,6 +129,7 @@ class ColorBlobDetector(core.BaseAnnotator):
 
                 self.object_colors: Dict[int, str] = {}
                 self.assign_one_to_one: bool = False
+                self.object_heights: Dict[int, float] = {}
 
                 self.clear_own_hypotheses: bool = True
 
@@ -130,7 +144,7 @@ class ColorBlobDetector(core.BaseAnnotator):
 
     def setup(self, timeout: float = None, node=None, visitor=None) -> bool:
         """Validate the configuration and pre-sort the CAD extents."""
-        self.rk_logger.debug("{}.setup()".format(self.__class__.__name__))
+        logger.debug("{}.setup()".format(self.__class__.__name__))
 
         params = self.descriptor.parameters
 
@@ -148,6 +162,9 @@ class ColorBlobDetector(core.BaseAnnotator):
             assert not missing, f"'object_colors' has no colour for object(s) {sorted(missing)}."
             unknown = set(params.object_colors.values()) - set(params.hsv_ranges)
             assert not unknown, f"'object_colors' uses colour(s) {sorted(unknown)} that 'hsv_ranges' does not define."
+
+        unknown_ids = set(params.object_heights) - set(params.object_extents)
+        assert not unknown_ids, f"'object_heights' has object id(s) {sorted(unknown_ids)} without 'object_extents'."
 
         return True
 
@@ -247,6 +264,7 @@ class ColorBlobDetector(core.BaseAnnotator):
         :param np.ndarray extents: 3 measured extents, sorted large to small
         :param obj_ids: Objects to compare with; all of them if 'None'
         :return: (object id, match error in metres) for every object within the tolerance, best first.
+                 For objects in 'object_heights' the error includes the height difference.
                  Only the best one unless 'assign_one_to_one' is set; empty if nothing fits.
         :rtype: List[Tuple[int, float]]
         """
@@ -259,8 +277,12 @@ class ColorBlobDetector(core.BaseAnnotator):
             # only the two largest are compared: the third axis points away from the
             # camera and is truncated by self-occlusion
             error = float(np.abs(extents[:2] - self.sorted_extents[obj_id][:2]).mean())
-            if error <= params.extent_match_tolerance:
-                matches.append((obj_id, error))
+            if error > params.extent_match_tolerance:
+                continue
+            if obj_id in params.object_heights:
+                # tie-breaker between look-alikes, see 'object_heights'
+                error += abs(float(extents[2]) - params.object_heights[obj_id])
+            matches.append((obj_id, error))
 
         matches.sort(key=lambda match: match[1])
 
@@ -391,7 +413,7 @@ class ColorBlobDetector(core.BaseAnnotator):
             self.get_annotator_output_struct().set_image(
                 self.draw(color_image, object_hypotheses))
 
-        self.rk_logger.debug(f"{self.name}: {len(object_hypotheses)} hypothesis")
+        logger.debug(f"{self.name}: {len(object_hypotheses)} hypothesis")
 
         return py_trees.common.Status.SUCCESS
 

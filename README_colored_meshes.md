@@ -35,6 +35,36 @@ The geometry and units match the original STLs, which were not modified. **The S
 
 To change a colour, edit `PART_COLORS` in `colorize_stl.py` and run the script again.
 
+### Fewer triangles (`--max-faces`)
+
+The CAD exports are far more detailed than FoundationPose needs. UnderBody alone has 71,910
+triangles, and all of them are rendered for every pose hypothesis. `--max-faces N` simplifies every
+mesh with more than N triangles down to N, using quadric edge collapse (Open3D). Smaller meshes are
+copied unchanged. Write the result to a separate folder, so the full meshes stay as they are:
+
+```bash
+~/.virtualenvs/robokudo/bin/python colorize_stl.py plane --max-faces 8000 --out colored_low
+PLANE_MESH_DIR=$PWD/plane/colored_low ros2 run robokudo_ros main _ae=demo_plane_parts _ros_pkg=robokudo_foundation_pose
+```
+
+For every simplified mesh the script prints how far the new surface lies from the original (mean and
+maximum, measured both ways) and how much the bounding box changed. ColorBlobDetector matches
+parts against the extents in `demo_plane_parts.py`, which were measured on the full meshes. A line
+is marked when the mean error exceeds 1 mm or the box changes by more than 0.5 mm.
+
+Measured on the plane parts (mean / max surface error, largest bounding-box change):
+
+| `--max-faces` | Total triangles (11 parts) | TopWing | UpperBody | UnderBody |
+|---|---|---|---|---|
+| (none) | 190,309 | – | – | – |
+| 8000 | 52,475 | 0.014 / 0.24 mm, 0.11 mm | 0.040 / 0.50 mm, 0.39 mm | 0.027 / 0.26 mm, 0.08 mm |
+| 4000 | 32,476 | 0.033 / 0.66 mm, 0.50 mm | 0.089 / 0.94 mm, **0.98 mm** | 0.052 / 0.61 mm, 0.10 mm |
+| 2000 | 20,823 | 0.064 / 1.28 mm, **0.73 mm** | 0.179 / 2.27 mm, **1.17 mm** | 0.099 / 0.97 mm, **0.54 mm** |
+
+8000 is safe. 4000 still looks fine apart from UpperBody's box. Whether either makes the pipeline
+noticeably faster has to be measured: FoundationPose's networks work on fixed-size crops, and only
+the rendering depends on the triangle count.
+
 ### Why the OBJ files have a texture image
 
 `make_mesh_tensors` in `robokudo_foundation_pose/Utils.py` (lines 60–61) reads
@@ -126,7 +156,8 @@ Labels that colour and size cannot settle (they may come out swapped):
 - `top_wing` and `bottom_wing`: same colour and size. The meshes are nearly identical, so the poses
   are still right.
 - `propeller` and `chassis`: same size (0.12 × 0.10 m), and they share the yellow band with
-  `rear_wing`, because its saturation overlaps theirs.
+  `rear_wing`, because its saturation overlaps theirs. They are told apart by height above the
+  table (`object_heights`): the propeller lies flat (~13 mm), the chassis' fork stands up (~25–29 mm).
 - `rear_wheel_left` and `rear_wheel_right`: same size.
 - `front_wheel` (60 mm) and `motor_grill` (54 mm) are only 6 mm apart. The tolerance is 2 cm, so
   depth noise can swap them.

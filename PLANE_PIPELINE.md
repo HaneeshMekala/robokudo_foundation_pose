@@ -270,7 +270,9 @@ Colour plus size can't always tell these apart, so their labels may come out swa
 - **`top_wing` and `bottom_wing`:** same colour and size. The meshes are nearly identical, so the pose
   is still fine.
 - **`propeller`, `chassis` and `rear_wing`:** same pale yellow and similar size. A swap here gives a
-  wrong pose, because the shapes differ.
+  wrong pose, because the shapes differ. Propeller and chassis have the same footprint, so the
+  detector also compares their height above the table (`OBJECT_HEIGHTS` in the demo: propeller flat,
+  ~13 mm measured; chassis ~25–29 mm). On all 57 test frames (3 per bag) both get the right label.
 - **`rear_wheel_left` and `rear_wheel_right`:** same size.
 - **`front_wheel` (60 mm), `motor_grill` (54 mm) and the rear wheels (40 mm):** only millimetres apart
   in size.

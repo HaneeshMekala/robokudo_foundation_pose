@@ -1,3 +1,4 @@
+import logging
 import os
 import os.path as osp
 import cv2
@@ -29,6 +30,8 @@ from robokudo_foundation_pose.Utils import draw_posed_3d_box, draw_xyz_axis, glc
 from robokudo_foundation_pose.estimater import FoundationPose, ScorePredictor, PoseRefinePredictor
 
 from typing_extensions import Optional, List, Union, Dict, Any, Tuple
+
+logger = logging.getLogger(__name__)
 
 # RoboKudo renamed this view ('CAM_INTRINSIC' -> 'CAMERA_INTRINSIC', same key and
 # value); look it up so the code runs on both the older and the newer version.
@@ -139,7 +142,7 @@ class FoundationPoseAnnotator(core.ThreadedAnnotator):
             # ensure that setup is only called once
             return True
 
-        self.rk_logger.debug("{}.setup()".format(self.__class__.__name__))
+        logger.debug("{}.setup()".format(self.__class__.__name__))
 
         # set operation mode
         operation_mode = self.descriptor.parameters.operation_mode
@@ -169,7 +172,7 @@ class FoundationPoseAnnotator(core.ThreadedAnnotator):
                                              self.descriptor.parameters.mesh_scale_factors or []))
 
         #  create 'FoundationPose'6d pose estimation model
-        self.rk_logger.debug("Initializing model")
+        logger.debug("Initializing model")
 
         # use a simple box as temporary mesh for first initialisation
         mesh_tmp = trimesh.primitives.Box(extents=np.ones(3), transform=np.eye(4)).to_mesh()
@@ -191,7 +194,7 @@ class FoundationPoseAnnotator(core.ThreadedAnnotator):
         assert self.device == "cuda", "FoundationPose needs to run on 'cuda'."
 
         # load all CAD models
-        self.rk_logger.debug("Load and preprocess all CAD models")
+        logger.debug("Load and preprocess all CAD models")
 
         self.obj_id_to_mesh_data = {}
 
@@ -249,7 +252,7 @@ class FoundationPoseAnnotator(core.ThreadedAnnotator):
             try:
                 return cv_helper.get_scaled_color_image_for_depth_image(self.get_cas(), img)
             except RuntimeError as e:
-                self.rk_logger.error(f"No color-depth ratio: {e}")
+                logger.error(f"No color-depth ratio: {e}")
         return img
 
     def load_detections_from_cas(self, cas: 'CAS', color2depth_ratio: Tuple[float, float], img_height: int, img_width: int) \
@@ -451,9 +454,8 @@ class FoundationPoseAnnotator(core.ThreadedAnnotator):
                 # new poses as object to camera frame
                 poses_tco = poses_tco.detach().cpu().numpy()    # B x 4 x 4
 
-                # clean up cache
+                # clean up cache (gc.collect() runs once per frame, at the end of compute())
                 torch.cuda.empty_cache()
-                gc.collect()
 
                 # transform poses from camera to world frame
                 poses_two = np.matmul(self.twc, poses_tco)      # B x 4 x 4
@@ -518,5 +520,8 @@ class FoundationPoseAnnotator(core.ThreadedAnnotator):
             out = self.get_annotator_output_struct()
             out.set_image(vis2d)
             out.set_geometries(geoms)
+
+        # free what reference cycles still hold, once per frame instead of after every batch
+        gc.collect()
 
         return py_trees.common.Status.SUCCESS

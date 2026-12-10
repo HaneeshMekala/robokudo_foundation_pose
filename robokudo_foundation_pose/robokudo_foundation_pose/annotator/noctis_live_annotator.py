@@ -7,6 +7,7 @@ annotations for FoundationPose.
 
 from __future__ import annotations
 
+import logging
 import os.path as osp
 import sys
 
@@ -24,6 +25,8 @@ from robokudo_foundation_pose.annotator.noctis_detection_reader import (
     NoctisDetectionReader,
 )
 from robokudo_foundation_pose.masks import mask_to_rle
+
+logger = logging.getLogger(__name__)
 
 
 class NoctisLiveDetector(NoctisDetectionReader):
@@ -72,7 +75,7 @@ class NoctisLiveDetector(NoctisDetectionReader):
 
     def setup(self, timeout: float = None, node=None, visitor=None) -> bool:
         """Instantiate NOCTIS and its reference templates once."""
-        self.rk_logger.debug(f"{self.__class__.__name__}.setup()")
+        logger.debug(f"{self.__class__.__name__}.setup()")
 
         params = self.descriptor.parameters
 
@@ -123,7 +126,7 @@ class NoctisLiveDetector(NoctisDetectionReader):
 
         ref_dataset = instantiate(ref_cfg)
 
-        self.rk_logger.info(
+        logger.info(
             f"{self.name}: NOCTIS reference dataset "
             f"{ref_cfg.template_dir} with object ids {ref_dataset.obj_ids}"
         )
@@ -153,7 +156,7 @@ class NoctisLiveDetector(NoctisDetectionReader):
 
         self.iteration = 0
 
-        self.rk_logger.info(
+        logger.info(
             f"{self.name}: NOCTIS initialized on CUDA for dataset "
             f"'{cfg.dataset_name}'"
         )
@@ -169,7 +172,7 @@ class NoctisLiveDetector(NoctisDetectionReader):
         color_image = cas.get_copy(CASViews.COLOR_IMAGE)
 
         if color_image is None:
-            self.rk_logger.warning(f"{self.name}: no COLOR_IMAGE in CAS")
+            logger.warning(f"{self.name}: no COLOR_IMAGE in CAS")
             return py_trees.common.Status.FAILURE
 
         rgb_image = cv2.cvtColor(color_image, cv2.COLOR_BGR2RGB)
@@ -266,7 +269,7 @@ class NoctisLiveDetector(NoctisDetectionReader):
                 )
             )
 
-        self.rk_logger.debug(
+        logger.debug(
             f"{self.name}: frame {self.iteration} -> "
             f"{len(object_hypotheses)} hypothesis"
         )

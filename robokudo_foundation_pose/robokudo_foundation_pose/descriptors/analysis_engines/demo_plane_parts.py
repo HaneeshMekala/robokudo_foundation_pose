@@ -18,9 +18,10 @@ What colour + size can and cannot tell apart (see also README_colored_meshes.md)
 * red:    upper_body (0.239 m long) and under_body (0.187 m) differ enough.
 * yellow: the rear wing's saturation swings from ~110 to ~210 with the lighting,
           which overlaps the pale propeller and chassis, so all three share one
-          band.  rear_wing is told apart by size, but propeller (0.119 x 0.104)
-          and chassis (0.120 x 0.103) are the same size and their labels are
-          arbitrary - and unlike the wings, their shapes are not alike.
+          band.  rear_wing is told apart by size.  propeller (0.119 x 0.104)
+          and chassis (0.120 x 0.103) have the same footprint, so they are told
+          apart by height above the table (OBJECT_HEIGHTS): the propeller lies
+          flat, the chassis' fork stands up.
 * black:  front_wheel (0.060), motor_grill (0.054) and rear_wheel (0.040) are
           only a few mm apart, so the tolerance is tight and a noisy depth image
           will mix them up.  rear_wheel_left/right are the same size; their
@@ -110,6 +111,12 @@ IGNORE_REGIONS = [(240, 150, 1400, 420)]
 # black parts are only a few mm apart in size, so keep this tight
 EXTENT_MATCH_TOLERANCE = 0.02
 
+# propeller and chassis have the same footprint (~0.12 x 0.10 m) and colour, so size
+# alone swaps their labels.  Lying on the table, the propeller is flat while the
+# chassis' fork and pegs stand up: measured 13 vs 28 mm on 'everything', CAD 16 vs 30 mm.
+OBJECT_HEIGHTS = {6: 0.016,     # propeller
+                  11: 0.030}    # chassis
+
 # a 40 mm rear wheel seen side-on at ~1 m covers roughly 2000 colour pixels
 MIN_PIXEL_AREA = 800
 
@@ -150,6 +157,7 @@ class AnalysisEngine(robokudo.analysis_engine.AnalysisEngineInterface):
         params.object_max_instances = MAX_INSTANCES
         params.one_instance_per_class = True
         params.assign_one_to_one = True
+        params.object_heights = OBJECT_HEIGHTS
         params.extent_match_tolerance = EXTENT_MATCH_TOLERANCE
         params.min_pixel_area = MIN_PIXEL_AREA
         params.max_distance = MAX_OBJECT_DISTANCE

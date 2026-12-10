@@ -26,8 +26,7 @@ from robokudo_foundation_pose.learning.models.refine_network import RefineNet
 
 # get robokudo logger
 import logging
-import robokudo.defs
-rk_logger = logging.getLogger(robokudo.defs.PACKAGE_NAME) if False else logging.getLogger("dummy")
+logger = logging.getLogger(__name__)
 
 
 @torch.inference_mode()
@@ -35,7 +34,7 @@ def make_crop_data_batch(render_size, ob_in_cams, mesh, rgb, depth, K,
                          crop_ratio, xyz_map, normal_map=None,
                          mesh_diameter=None, cfg=None, glctx=None,
                          mesh_tensors=None, dataset: PoseRefinePairH5Dataset = None):
-    rk_logger.info("Welcome make_crop_data_batch")
+    logger.info("Welcome make_crop_data_batch")
     H, W = depth.shape[:2]
 
     # compute crop transforms in pixels for output size (H, W)
@@ -45,7 +44,7 @@ def make_crop_data_batch(render_size, ob_in_cams, mesh, rgb, depth, K,
         crop_ratio=crop_ratio, out_size=(render_h, render_w),
         method="box_3d", mesh_diameter=mesh_diameter)
 
-    rk_logger.info("make tf_to_crops done")
+    logger.info("make tf_to_crops done")
 
     B = len(ob_in_cams)
     poseA = torch.as_tensor(ob_in_cams, dtype=torch.float, device="cuda")
@@ -82,7 +81,7 @@ def make_crop_data_batch(render_size, ob_in_cams, mesh, rgb, depth, K,
     if cfg["use_normal"]:
         normal_rs = torch.cat(normal_rs, dim=0).permute(0, 3, 1, 2)
 
-    rk_logger.info("render done")
+    logger.info("render done")
 
     # kornia expects dsize=(H,W)
     dsize_hw = (render_h, render_w)
@@ -110,7 +109,7 @@ def make_crop_data_batch(render_size, ob_in_cams, mesh, rgb, depth, K,
         normalAs = None
         normalBs = None
 
-    rk_logger.info("warp done")
+    logger.info("warp done")
 
     mesh_diameters = torch.ones((B), dtype=torch.float, device="cuda") * mesh_diameter
     pose_data = BatchPoseData(
@@ -120,13 +119,13 @@ def make_crop_data_batch(render_size, ob_in_cams, mesh, rgb, depth, K,
             Ks=Ks, mesh_diameters=mesh_diameters)
     pose_data = dataset.transform_batch(batch=pose_data, H_ori=H, W_ori=W, bound=1)
 
-    rk_logger.info("pose batch data done")
+    logger.info("pose batch data done")
     return pose_data
 
 
 class PoseRefinePredictor:
     def __init__(self,):
-        rk_logger.info("welcome")
+        logger.info("welcome")
         self.amp = True
         self.run_name = "2023-10-28-18-33-37"
         model_name = "model_best.pth"
@@ -163,19 +162,19 @@ class PoseRefinePredictor:
             self.cfg["zfar"] = np.inf
         if "normal_uint8" not in self.cfg:
             self.cfg["normal_uint8"] = False
-        rk_logger.info(f"self.cfg: \n {OmegaConf.to_yaml(self.cfg)}")
+        logger.info(f"self.cfg: \n {OmegaConf.to_yaml(self.cfg)}")
 
         self.dataset = PoseRefinePairH5Dataset(cfg=self.cfg, h5_file="", mode="test")
         self.model = RefineNet(cfg=self.cfg, c_in=self.cfg["c_in"]).cuda()
 
-        rk_logger.info(f"Using pretrained model from {ckpt_dir}")
+        logger.info(f"Using pretrained model from {ckpt_dir}")
         ckpt = torch.load(ckpt_dir)
         if "model" in ckpt:
             ckpt = ckpt["model"]
         self.model.load_state_dict(ckpt)
 
         self.model.cuda().eval()
-        rk_logger.info("init done")
+        logger.info("initialization done")
         self.last_trans_update = None
         self.last_rot_update = None
 
@@ -190,17 +189,17 @@ class PoseRefinePredictor:
         #torch.set_default_dtype(torch.cuda.FloatTensor)
         #torch.set_default_device(my_device)
 
-        rk_logger.info(f"ob_in_cams:{ob_in_cams.shape}")
+        logger.info(f"ob_in_cams:{ob_in_cams.shape}")
         tf_to_center = np.eye(4)
         ob_centered_in_cams = ob_in_cams
         mesh_centered = mesh
 
-        rk_logger.info(f"self.cfg.use_normal:{self.cfg.use_normal}")
+        logger.info(f"self.cfg.use_normal:{self.cfg.use_normal}")
         if not self.cfg.use_normal:
             normal_map = None
 
         crop_ratio = self.cfg["crop_ratio"]
-        rk_logger.info(f"trans_normalizer:{self.cfg["trans_normalizer"]}, rot_normalizer:{self.cfg["rot_normalizer"]}")
+        logger.info(f"trans_normalizer:{self.cfg["trans_normalizer"]}, rot_normalizer:{self.cfg["rot_normalizer"]}")
         bs = 1024
 
         B_in_cams = torch.as_tensor(ob_centered_in_cams, device="cuda", dtype=torch.float)
@@ -216,18 +215,18 @@ class PoseRefinePredictor:
             trans_normalizer = torch.as_tensor(list(trans_normalizer), device="cuda", dtype=torch.float).reshape(1,3)
 
         for _ in range(iteration):
-            rk_logger.info("making cropped data")
+            logger.info("making cropped data")
             pose_data = make_crop_data_batch(self.cfg.input_resize, B_in_cams, mesh_centered, rgb_tensor, depth_tensor, K, crop_ratio=crop_ratio, normal_map=normal_map, xyz_map=xyz_map_tensor, cfg=self.cfg, glctx=glctx, mesh_tensors=mesh_tensors, dataset=self.dataset, mesh_diameter=mesh_diameter)
             B_in_cams = []
             for b in range(0, pose_data.rgbAs.shape[0], bs):
                 A = torch.cat([pose_data.rgbAs[b:b+bs].cuda(), pose_data.xyz_mapAs[b:b+bs].cuda()], dim=1).float()
                 B = torch.cat([pose_data.rgbBs[b:b+bs].cuda(), pose_data.xyz_mapBs[b:b+bs].cuda()], dim=1).float()
-                rk_logger.info("forward start")
+                logger.info("forward start")
                 with torch.amp.autocast(device_type="cuda", enabled=self.amp):
                     output = self.model(A, B)
                 for k in output:
                     output[k] = output[k].float()
-                rk_logger.info("forward done")
+                logger.info("forward done")
                 if self.cfg["trans_rep"] == "tracknet":
                     if not self.cfg["normalize_xyz"]:
                         trans_delta = torch.tanh(output["trans"])*trans_normalizer
@@ -278,7 +277,7 @@ class PoseRefinePredictor:
         # self.last_rot_update = rot_mat_delta
 
         if get_vis:
-            rk_logger.info("get_vis...")
+            logger.info("get_vis...")
             canvas = []
             padding = 2
             pose_data = make_crop_data_batch(self.cfg.input_resize, torch.as_tensor(ob_centered_in_cams), mesh_centered, rgb, depth, K, crop_ratio=crop_ratio, normal_map=normal_map, xyz_map=xyz_map_tensor, cfg=self.cfg, glctx=glctx, mesh_tensors=mesh_tensors, dataset=self.dataset, mesh_diameter=mesh_diameter)

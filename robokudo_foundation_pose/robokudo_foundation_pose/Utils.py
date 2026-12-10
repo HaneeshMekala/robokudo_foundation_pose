@@ -34,8 +34,7 @@ enable_timer = 0
 
 # get robokudo logger
 import logging
-import robokudo.defs
-rk_logger = logging.getLogger(robokudo.defs.PACKAGE_NAME) if False else logging.getLogger("dummy")
+logger = logging.getLogger(__name__)
 
 
 def NestDict():
@@ -72,7 +71,7 @@ def make_mesh_tensors(mesh, device="cuda", max_tex_size=None):
         mesh_tensors["uv"] = uv
     else:
         if mesh.visual.vertex_colors is None:
-            rk_logger.info(f"WARN: mesh doesn't have vertex_colors, assigning a pure color")
+            logger.warning("Mesh doesn't have vertex_colors, assigning a pure color")
             mesh.visual.vertex_colors = np.tile(np.array([128, 128, 128]).reshape(1, 3), (len(mesh.vertices), 1))
         mesh_tensors["vertex_color"] = torch.as_tensor(mesh.visual.vertex_colors[..., :3],
                                                        device=device, dtype=torch.float)/255.0
@@ -103,7 +102,7 @@ def nvdiffrast_render(K=None, H=None, W=None, ob_in_cams=None, glctx=None, conte
             glctx = dr.RasterizeCudaContext()
         else:
             raise NotImplementedError
-        rk_logger.info("created context")
+        logger.info("created context")
 
     if mesh_tensors is None:
         mesh_tensors = make_mesh_tensors(mesh)

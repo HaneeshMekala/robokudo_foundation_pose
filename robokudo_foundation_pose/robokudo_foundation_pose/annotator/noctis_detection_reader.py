@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import glob
 import json
+import logging
 import os.path as osp
 
 import cv2
@@ -39,6 +40,8 @@ from robokudo.types.scene import ObjectHypothesis
 from robokudo_foundation_pose.masks import rle_to_mask
 
 from typing_extensions import Any, Dict, List, Optional, Sequence
+
+logger = logging.getLogger(__name__)
 
 
 class NoctisDetectionReader(core.BaseAnnotator):
@@ -107,7 +110,7 @@ class NoctisDetectionReader(core.BaseAnnotator):
 
     def setup(self, timeout: float = None, node=None, visitor=None) -> bool:
         """Load every detection file once and index it by frame id."""
-        self.rk_logger.debug("{}.setup()".format(self.__class__.__name__))
+        logger.debug("{}.setup()".format(self.__class__.__name__))
 
         params = self.descriptor.parameters
 
@@ -134,7 +137,7 @@ class NoctisDetectionReader(core.BaseAnnotator):
 
         num_detections = sum(len(d) for d in self.detections_by_frame.values())
         frames = sorted(self.detections_by_frame)
-        self.rk_logger.debug(
+        logger.debug(
             f"{self.name}: {num_detections} detections over {len(frames)} frames "
             f"({frames[0]}..{frames[-1]})" if frames else f"{self.name}: no detections loaded")
 
@@ -166,7 +169,7 @@ class NoctisDetectionReader(core.BaseAnnotator):
         mask = self.decode_mask(detection["segmentation"])   # H x W (bool)
 
         if mask.shape != tuple(image_shape):
-            self.rk_logger.warning(
+            logger.warning(
                 f"{self.name}: mask is {mask.shape} but the colour image is {tuple(image_shape)}; "
                 f"resizing - check that the detections belong to this recording.")
             mask = cv2.resize(mask.astype(np.uint8), (image_shape[1], image_shape[0]),
@@ -281,7 +284,7 @@ class NoctisDetectionReader(core.BaseAnnotator):
             self.get_annotator_output_struct().set_image(
                 self.draw(color_image, object_hypotheses, frame_id))
 
-        self.rk_logger.debug(f"{self.name}: frame {frame_id} -> {len(object_hypotheses)} hypothesis")
+        logger.debug(f"{self.name}: frame {frame_id} -> {len(object_hypotheses)} hypothesis")
 
         self.iteration += 1
 
